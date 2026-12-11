@@ -292,43 +292,16 @@
   }
 
   async function fetchTokens(chainId, addresses) {
-    const chunks = [];
-    for (let i = 0; i < addresses.length; i += 30) {
-      chunks.push(addresses.slice(i, i + 30));
-    }
-    const parts = await Promise.all(
-      chunks.map(async function (chunk) {
-        try {
-          const res = await fetch(
-            "https://api.dexscreener.com/latest/dex/tokens/" + chunk.join(",")
-          );
-          if (!res.ok) return [];
-          const data = await res.json();
-          const byAddr = new Map();
-          (data.pairs || []).forEach(function (p) {
-            if (!p || (chainId && p.chainId !== chainId)) return;
-            const base = String((p.baseToken && p.baseToken.address) || "").toLowerCase();
-            const quote = String((p.quoteToken && p.quoteToken.address) || "").toLowerCase();
-            // Index by both sides so quote-heavy tokens (stables) still get a pair.
-            [base, quote].forEach(function (a) {
-              if (!a) return;
-              const prev = byAddr.get(a);
-              if (!prev || pairScore(p) > pairScore(prev)) byAddr.set(a, p);
-            });
-          });
-          return Array.from(byAddr.entries()).map(function (entry) {
-            return { address: entry[0], pair: entry[1] };
-          });
-        } catch (_) {
-          return [];
-        }
-      })
-    );
-    const out = [];
-    parts.forEach(function (arr) {
-      arr.forEach(function (hit) { out.push(hit); });
+    const dex = global.BubblesDexBatch;
+    if (!dex) throw new Error("BubblesCoins: kit/dex-batch.js required");
+    const byAddr = await dex.fetchBestPairsByToken(addresses, {
+      chainId: chainId,
+      sides: "both",
+      pairScore: pairScore,
     });
-    return out;
+    return Array.from(byAddr.entries()).map(function (entry) {
+      return { address: entry[0], pair: entry[1] };
+    });
   }
 
   function pairTrusted(p, fromSearch) {

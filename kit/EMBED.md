@@ -54,9 +54,23 @@ One pack. Many faces. **Do not fork** Hex Channels or Sandbox bubbles again — 
 | BroPulse thin bubble stage | Same kit, Pulse adapter |
 | This product (`/bubbles/`) | Full face: `app.js` + all adapters |
 
+## DexScreener batch law
+
+DexScreener `/latest/dex/tokens/` accepts **at most 30 addresses per request**. Bubbles is built around that:
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `BubblesDexBatch.SIZE` | 30 | One upstream request |
+| `WAVE.open` | 30 | Cold / single-batch face |
+| `WAVE.pack` | 60 | Corr + denser Pulse (2 requests) |
+| `WAVE.wide` | 120 | Pump crawl (4 requests) |
+
+Use `kit/dex-batch.js` — do not re-copy `i += 30` loops in adapters.
+
 ## Rules
 
 - Position is layout only — size + color + label carry meaning.
 - Adapters never touch SVG; pack never fetches markets.
 - Live/Soon only from fresh scrape (creators adapter already gates this).
 - No second force engine. No CoinGecko CDN widget wrap.
+- Market pulls that use Dex token URLs go through `BubblesDexBatch`.

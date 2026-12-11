@@ -968,10 +968,10 @@
   }
 
   function corrCapForMode(m) {
-    if (m === "global") return 48;
-    if (m === "pumptires") return 48;
-    // Pulse is the home board — denser matrix; scroll if needed
-    return 64;
+    const dex = window.BubblesDexBatch;
+    // Sit on DexScreener's 30-address batch: pack = 2 requests (60). Global uses same size for a calm matrix.
+    const pack = (dex && dex.WAVE && dex.WAVE.pack) || 60;
+    return pack;
   }
 
   /** Belt: never let another board's rows into this mode's matrix. */

@@ -15,6 +15,8 @@ EMBED.md      How Hex Channels / Sandbox / BroPulse swap onto the kit
 
 Position is layout only. Size + color + label carry meaning.
 
+DexScreener allows **30 token addresses per request**. The kit batches in waves of 30 / 60 / 120 (`kit/dex-batch.js`) so the board can grow without pretending one call can see the whole chain.
+
 ## Run locally
 
 ```bash

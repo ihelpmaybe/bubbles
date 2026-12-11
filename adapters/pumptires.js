@@ -134,37 +134,14 @@
   }
 
   async function fetchTokens(addresses) {
-    const chunks = [];
-    for (let i = 0; i < addresses.length; i += 30) {
-      chunks.push(addresses.slice(i, i + 30));
-    }
-    const parts = await Promise.all(
-      chunks.map(async function (chunk) {
-        try {
-          const res = await fetch(
-            "https://api.dexscreener.com/latest/dex/tokens/" + chunk.join(",")
-          );
-          if (!res.ok) return [];
-          const data = await res.json();
-          const byAddr = new Map();
-          (data.pairs || []).forEach(function (p) {
-            if (!p || p.chainId !== "pulsechain") return;
-            const a = String((p.baseToken && p.baseToken.address) || "").toLowerCase();
-            if (!a) return;
-            const prev = byAddr.get(a);
-            if (!prev || pairScore(p) > pairScore(prev)) byAddr.set(a, p);
-          });
-          return Array.from(byAddr.values());
-        } catch (_) {
-          return [];
-        }
-      })
-    );
-    const out = [];
-    parts.forEach(function (arr) {
-      arr.forEach(function (p) { out.push(p); });
+    const dex = global.BubblesDexBatch;
+    if (!dex) throw new Error("BubblesPumpTires: kit/dex-batch.js required");
+    const byAddr = await dex.fetchBestPairsByToken(addresses, {
+      chainId: "pulsechain",
+      sides: "base",
+      pairScore: pairScore,
     });
-    return out;
+    return Array.from(byAddr.values());
   }
 
   async function loadSeedAddresses() {
@@ -198,8 +175,11 @@
     const rest = seeds.filter(function (a) {
       return !headSet.has(a);
     });
-    // DexDenom list is already busiest-first — don't quote all 300 on every open
-    seeds = head.concat(rest).slice(0, 120);
+    // DexDenom is busiest-first — wide wave = 4× DexScreener's 30-address batch
+    const wide =
+      (global.BubblesDexBatch && global.BubblesDexBatch.WAVE && global.BubblesDexBatch.WAVE.wide) ||
+      120;
+    seeds = head.concat(rest).slice(0, wide);
 
     const pairs = await fetchTokens(seeds);
     const byId = new Map();
