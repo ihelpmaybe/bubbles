@@ -1,0 +1,11 @@
+_serve.js
+.DS_Store
+*.log
+.cache/
+__pycache__/
+_audit_*.mjs
+_probe_*.mjs
+_probe_*.js
+_check_*.js
+_build_*.js
+data/snapshots/
