@@ -28,6 +28,27 @@
     return String(a).toLowerCase();
   });
   const PREMIERE_SET = new Set(PREMIERE);
+  const PREMIERE_SYMBOL = {
+    "0xec4252e62c6de3d655ca9ce3afc12e553ebba274": "PUMP",
+    "0x8cc6d99114edd628249fabc8a4d64f9a759a77bf": "TRUMP",
+    "0xe33a5ae21f93acec5cfc0b7b0fdbb65a0f0be5cc": "MOST",
+    "0x1b71505d95ab3e7234ed2239b8ec7aa65b94ae7b": "PEPE",
+    "0x435363a7c8c63057aad5d9903c154b4d43e00093": "ELON",
+    "0xdde9164e7e0da7ae48b58f36b42c1c9f80e7245f": "DOGE",
+    "0xbfcfa52225baa5feec5fbb54e6458957d53ddd94": "ETH",
+    "0xf7bf2a938f971d7e4811a1170c43d651d21a0f81": "BTC",
+    "0x35cf97ec047f93660c27c21fdd846dea72bc66d7": "XRP",
+    "0x873301f2b4b83feaff04121b68ec9231b29ce0df": "SOL",
+    "0xf598cb1d27fb2c5c731f535ad6c1d0ec5efe1320": "DAI",
+    "0x080f7a005834c84240f25b2df4aed8236bd57812": "USDC",
+    "0x279d6564a78cc9f126ec630e8a826dd55294f875": "USDT",
+    "0x4774e075c16989be68c26cc146fe707ef4393661": "ADA",
+    "0x0392fbd58918e7ecbb2c68f4ebe4e2225c9a6468": "TRX",
+    "0xd73731bda87c3464e76268c094d959c1b35b9bf1": "PLSX",
+    "0x260e5da7ef6e30e0a647d1adf47628198dcb0709": "PLS",
+    "0x55c50875e890c7ee5621480bab02511c380e12c6": "HEX",
+    "0x709e07230860fe0543dcbc359fdf1d1b5ed13305": "MARS",
+  };
 
   const SIZE_OPTIONS = [
     { value: "liquidity", label: "Liquidity" },
@@ -182,50 +203,153 @@
     return !!(global.BubblesFaceKeys && BubblesFaceKeys.quiet(addr));
   }
 
-  async function load() {
-    let seeds = await loadSeedAddresses();
-    seeds = seeds
-      .map(function (a) {
-        return String(a).toLowerCase();
-      })
-      .filter(function (a) {
-        return a && !skipFace(a);
-      });
-    // Premiere cohort always quoted first (even if thin / deep in DexDenom order)
-    const head = PREMIERE.filter(function (a) {
-      return !skipFace(a);
-    });
-    const headSet = new Set(head);
-    const rest = seeds.filter(function (a) {
-      return !headSet.has(a);
-    });
-    // DexDenom is busiest-first — wide wave = 4× DexScreener's 30-address batch
-    const wide =
-      (global.BubblesDexBatch && global.BubblesDexBatch.WAVE && global.BubblesDexBatch.WAVE.wide) ||
-      120;
-    seeds = head.concat(rest).slice(0, wide);
+  function rowFromSnap(meta) {
+    meta = meta || {};
+    const addr = String(meta.address || "").toLowerCase();
+    const premiereRank = PREMIERE.indexOf(addr);
+    const premiere = premiereRank >= 0;
+    const pin = premiere;
+    const symbol =
+      meta.symbol || PREMIERE_SYMBOL[addr] || (addr ? addr.slice(2, 6).toUpperCase() : "?");
+    const pc = meta.priceChange || {};
+    const windows = {
+      m5: Number(pc.m5) || 0,
+      h1: Number(pc.h1) || 0,
+      h6: Number(pc.h6) || 0,
+      h24: Number(pc.h24) || 0,
+    };
+    const c = windows;
+    const spark = [0, c.h24 - c.h6, c.h24 - c.h1, c.h24 - c.m5, c.h24];
+    spark._approx = true;
+    return {
+      id: "pt:" + addr,
+      kind: "coin",
+      shape: "circle",
+      label: symbol,
+      name: meta.name || symbol,
+      symbol: symbol,
+      imageUrl: letterAvatar(symbol, pin ? "#5c3d12" : "#3b2a14"),
+      href:
+        meta.url ||
+        (meta.pairAddress
+          ? "https://dexscreener.com/pulsechain/" + meta.pairAddress
+          : "https://dexscreener.com/pulsechain/" + addr),
+      liquidity: Number(meta.liquidityUsd || meta.liquidity) || 0,
+      volume: Number(meta.volumeH24 || meta.volume) || 0,
+      mcap: Number(meta.mcap) || 0,
+      priceUsd: Number(meta.priceUsd) || 0,
+      change: windows,
+      buys24: 0,
+      sells24: 0,
+      chainId: "pulsechain",
+      address: addr,
+      pin: pin,
+      tier: addr === PLATFORM_PUMP ? "platform" : premiere ? "premiere" : "pumptires",
+      premiereRank: premiere ? premiereRank : -1,
+      pairAddress: String(meta.pairAddress || "").toLowerCase(),
+      sparkline: spark,
+      quoteSide: false,
+      fromPi: true,
+    };
+  }
 
-    const pairs = await fetchTokens(seeds);
-    const wantSet = new Set(seeds);
+  /** Website drinks Pi snapshots only — never live DexScreener. */
+  async function loadFromPi() {
     const byId = new Map();
-    pairs.forEach(function (entry) {
-      const addr = String(entry.address || "").toLowerCase();
-      if (wantSet.size && !wantSet.has(addr)) return;
-      const row = rowFromPair(entry.pair, { address: addr });
-      if (skipFace(row.address)) return;
-      if (row.liquidity < 400 && !row.pin) return;
-      const prev = byId.get(row.id);
-      if (!prev || row.volume + row.liquidity > prev.volume + prev.liquidity) {
-        byId.set(row.id, row);
+    let tokens = null;
+    let pack = null;
+    let wants = null;
+    try {
+      const res = await fetch("data/snapshots/pulse-tokens.json", { cache: "no-store" });
+      if (res.ok) tokens = await res.json();
+    } catch (_) {}
+    try {
+      const res = await fetch("data/snapshots/ohlcv-pack.json", { cache: "no-store" });
+      if (res.ok) pack = await res.json();
+    } catch (_) {}
+    try {
+      const res = await fetch("data/wants.json", { cache: "no-store" });
+      if (res.ok) wants = await res.json();
+    } catch (_) {}
+
+    const pairByAddr = Object.create(null);
+    Object.keys((pack && pack.byPair) || {}).forEach(function (pair) {
+      const body = pack.byPair[pair];
+      const addr = String((body && body.address) || "").toLowerCase();
+      if (/^0x[a-f0-9]{40}$/.test(addr) && !pairByAddr[addr]) {
+        pairByAddr[addr] = {
+          pairAddress: pair,
+          symbol: (body && body.symbol) || "",
+          address: addr,
+        };
       }
     });
+    ((wants && wants.wants) || []).forEach(function (w) {
+      const addr = String((w && w.address) || "").toLowerCase();
+      const pair = String((w && w.pairAddress) || "").toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(addr)) return;
+      if (!pairByAddr[addr] && /^0x[a-f0-9]{40}$/.test(pair)) {
+        pairByAddr[addr] = { pairAddress: pair, symbol: (w && w.symbol) || "", address: addr };
+      }
+    });
+    ((tokens && tokens.rows) || []).forEach(function (r) {
+      const addr = String((r && r.address) || "").toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(addr) || skipFace(addr)) return;
+      const row = rowFromSnap(r);
+      if (pairByAddr[addr] && !row.pairAddress) row.pairAddress = pairByAddr[addr].pairAddress;
+      byId.set(row.id, row);
+    });
+
+    // Every premiere seat exists even if pulse-tokens missed it — Corr drinks ohlcv-pack by address.
+    PREMIERE.forEach(function (addr) {
+      if (skipFace(addr)) return;
+      const id = "pt:" + addr;
+      if (byId.has(id)) return;
+      const hit = pairByAddr[addr] || {};
+      byId.set(
+        id,
+        rowFromSnap({
+          address: addr,
+          symbol: hit.symbol || PREMIERE_SYMBOL[addr] || "",
+          pairAddress: hit.pairAddress || "",
+          name: PREMIERE_SYMBOL[addr] || hit.symbol || "",
+        })
+      );
+    });
+
+    // Seed list extras that already have Pi chart/token rows
+    try {
+      const seeds = await loadSeedAddresses();
+      seeds.forEach(function (addr) {
+        addr = String(addr || "").toLowerCase();
+        if (!/^0x[a-f0-9]{40}$/.test(addr) || skipFace(addr)) return;
+        const id = "pt:" + addr;
+        if (byId.has(id)) return;
+        const hit = pairByAddr[addr];
+        if (!hit) return;
+        byId.set(
+          id,
+          rowFromSnap({
+            address: addr,
+            symbol: hit.symbol || "",
+            pairAddress: hit.pairAddress || "",
+          })
+        );
+      });
+    } catch (_) {}
 
     const rows = Array.from(byId.values());
     rows.sort(function (a, b) {
       if (a.pin !== b.pin) return a.pin ? -1 : 1;
+      if (a.premiereRank !== b.premiereRank && a.pin && b.pin) return a.premiereRank - b.premiereRank;
       return b.volume - a.volume || b.liquidity - a.liquidity;
     });
+    return rows;
+  }
 
+  async function load() {
+    // Law: Pi fishes DexScreener; the website only loads delivered snapshots.
+    const rows = await loadFromPi();
     return {
       mode: "pumptires",
       rows: rows,
@@ -235,6 +359,7 @@
       windowOptions: WINDOW_OPTIONS,
       defaults: { size: "volume", color: "change", window: "h24", filter: "premiere" },
       fetchedAt: Date.now(),
+      source: "pi-snapshots",
     };
   }
 

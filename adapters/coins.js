@@ -473,16 +473,123 @@
   }
 
   async function fetchBoostPulseAddrs() {
-    // Fresh snapshot → live → stale snapshot.
+    // Pi snapshot only on the public face. Desk may refresh live.
     const snap = await readBoostSnapshot();
-    if (snap && snap.fresh) return Array.from(snap.addrs);
-    const live = await fetchBoostPulseAddrsLive();
-    if (live.size) return Array.from(live);
-    if (snap) return Array.from(snap.addrs);
-    return [];
+    if (snap && snap.addrs && snap.addrs.size) return Array.from(snap.addrs);
+    if (sparkLiveOk()) {
+      const live = await fetchBoostPulseAddrsLive();
+      if (live.size) return Array.from(live);
+    }
+    return snap ? Array.from(snap.addrs) : [];
+  }
+
+  /** Website drinks Pi snapshots — pulse-tokens + pulse-raw. No live DexScreener on Pages. */
+  async function loadFromPi() {
+    const byId = new Map();
+    let tokens = null;
+    let raw = null;
+    try {
+      const res = await fetch("data/snapshots/pulse-tokens.json", { cache: "no-store" });
+      if (res.ok) tokens = await res.json();
+    } catch (_) {}
+    try {
+      const res = await fetch("data/snapshots/pulse-raw.json", { cache: "no-store" });
+      if (res.ok) raw = await res.json();
+    } catch (_) {}
+
+    function addSnapRow(r) {
+      if (!r) return;
+      const addr = String(r.address || "").toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(addr) || skipFace(addr)) return;
+      const pc = r.priceChange || {};
+      const windows = {
+        m5: Number(pc.m5) || 0,
+        h1: Number(pc.h1) || 0,
+        h6: Number(pc.h6) || 0,
+        h24: Number(pc.h24) || 0,
+      };
+      const c = windows;
+      const spark = [0, c.h24 - c.h6, c.h24 - c.h1, c.h24 - c.m5, c.h24];
+      spark._approx = true;
+      const symbol = r.symbol || "?";
+      const pin = SEED_SET.has(addr);
+      const row = {
+        id: addr,
+        kind: "coin",
+        shape: "circle",
+        label: symbol,
+        name: r.name || symbol,
+        symbol: symbol,
+        imageUrl: letterAvatar(symbol, pin ? "#1a3a2a" : "#1e2430"),
+        href: r.url || "https://dexscreener.com/pulsechain/" + (r.pairAddress || addr),
+        liquidity: Number(r.liquidityUsd) || 0,
+        volume: Number(r.volumeH24) || 0,
+        mcap: 0,
+        priceUsd: Number(r.priceUsd) || 0,
+        change: windows,
+        buys24: 0,
+        sells24: 0,
+        chainId: "pulsechain",
+        address: addr,
+        pin: pin,
+        pairAddress: String(r.pairAddress || "").toLowerCase(),
+        sparkline: spark,
+        fromPi: true,
+      };
+      const prev = byId.get(row.id);
+      if (!prev || row.volume + row.liquidity > prev.volume + prev.liquidity) byId.set(row.id, row);
+    }
+
+    ((tokens && tokens.rows) || []).forEach(addSnapRow);
+
+    // Seeds always seated from Pi pack address map even if pulse-tokens thin
+    try {
+      const packRes = await fetch("data/snapshots/ohlcv-pack.json", { cache: "no-store" });
+      if (packRes.ok) {
+        const pack = await packRes.json();
+        Object.keys((pack && pack.byPair) || {}).forEach(function (pair) {
+          const body = pack.byPair[pair];
+          const addr = String((body && body.address) || "").toLowerCase();
+          if (!SEED_SET.has(addr) || byId.has(addr) || skipFace(addr)) return;
+          addSnapRow({
+            address: addr,
+            symbol: (body && body.symbol) || "",
+            pairAddress: pair,
+            priceUsd: 0,
+            liquidityUsd: 0,
+            volumeH24: 0,
+            priceChange: {},
+          });
+        });
+      }
+    } catch (_) {}
+
+    void raw; // boosts used via fetchBoostPulseAddrs → seated after hydrate in board growth
+    const rows = Array.from(byId.values());
+    rows.sort(function (a, b) {
+      if (a.pin !== b.pin) return a.pin ? -1 : 1;
+      return b.liquidity - a.liquidity;
+    });
+    return rows;
   }
 
   async function load() {
+    // Law: Pi fishes; website loads delivered snapshots only (Pages).
+    if (!sparkLiveOk()) {
+      const rows = await loadFromPi();
+      return {
+        mode: "coins",
+        rows: rows,
+        sizeOptions: SIZE_OPTIONS,
+        colorOptions: COLOR_OPTIONS,
+        filterOptions: FILTER_OPTIONS,
+        windowOptions: WINDOW_OPTIONS,
+        defaults: { size: "change", color: "change", window: "h24", filter: "all" },
+        fetchedAt: Date.now(),
+        source: "pi-snapshots",
+      };
+    }
+
     const [pulsePairs, searchHits, hub, boostAddrs] = await Promise.all([
       fetchTokens("pulsechain", PULSE_SEEDS),
       fetchSearchPulse(),
@@ -517,26 +624,22 @@
       if (skipFace(wantAddr) || skipFace(baseAddr)) return;
       const row = rowFromPair(p, opts);
       if (skipFace(row.address)) return;
-      // Keep thin-but-active books; drop dead dust
       const vol = row.volume || 0;
       if (!row.pin && row.liquidity < 800 && vol < 300) return;
       if (!row.pin && row.liquidity < 400) return;
       const prev = byId.get(row.id);
-      if (!prev || (row.volume + row.liquidity) > (prev.volume + prev.liquidity)) byId.set(row.id, row);
+      if (!prev || row.volume + row.liquidity > prev.volume + prev.liquidity) byId.set(row.id, row);
     }
 
     pulsePairs.forEach(function (hit) {
       addPair(hit.pair, { address: hit.address });
     });
-    // Hub pairs often list WPLS/HEX as base — discovery → fetchTokens already
-    // resolved the other side into searchPairs (correct traded-token face).
     searchPairs.forEach(function (hit) {
       addPair(hit.pair, { address: hit.address });
     });
     searchHits.forEach(function (h) {
       if (h.pair) addPair(h.pair, h.addr ? { address: h.addr } : undefined);
     });
-    // Only keep hub pairs when the base itself is the traded name (not a quote hub)
     (hub.pairs || []).forEach(function (p) {
       const base = String((p.baseToken && p.baseToken.address) || "").toLowerCase();
       if (!base || QUOTE_OK.has(base)) return;
@@ -556,9 +659,9 @@
       colorOptions: COLOR_OPTIONS,
       filterOptions: FILTER_OPTIONS,
       windowOptions: WINDOW_OPTIONS,
-      // Bubbles default = abs % move; heat map forces liquidity via app layout rule
       defaults: { size: "change", color: "change", window: "h24", filter: "all" },
       fetchedAt: Date.now(),
+      source: "desk-live",
     };
   }
 

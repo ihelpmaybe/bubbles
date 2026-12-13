@@ -99,7 +99,7 @@
   const CORR_HIDE_KEY = "bubbles-corr-hide-v2";
   const CORR_HIDE_LEGACY = "bubbles-corr-hide";
   const CORR_FILTER_KEY = "bubbles-corr-filter-v1";
-  const CORR_PACK_KEY = "bubbles-corr-pack-v2";
+  const CORR_PACK_KEY = "bubbles-corr-pack-v3"; // bust old 10-coin cache
   const CORR_PACK_TTL = 24 * 60 * 60 * 1000;
   let corrHidden = new Set();
   const modeCache = Object.create(null);
@@ -1160,10 +1160,10 @@
   }
 
   function corrCapForMode(m) {
-    // Dense matrix when Pi pack is rich — not a Dex-batch-sized ceiling.
-    if (m === "global") return 40;
-    if (m === "pumptires") return 48;
-    return 48;
+    // No artificial drip ceiling — seat every coin that has a real Pi path.
+    if (m === "global") return 80;
+    if (m === "pumptires") return 80;
+    return 80;
   }
 
   /** Belt: never let another board's rows into this mode's matrix. */
@@ -1224,7 +1224,7 @@
       have: 0,
       want: corrCapForMode(mode),
       title: msg || "Loading " + modeLabel(mode) + " correlation…",
-      meta: "Fetching DexScreener pairs’ price paths…",
+      meta: "Loading Pi chart pack…",
     });
     // Keep empty hidden — loading strip + host placeholder carry the wait
     setEmpty(els.corrEmpty, false);
@@ -1254,11 +1254,11 @@
       if (m === "pumptires" && !!a.pin !== !!b.pin) return a.pin ? -1 : 1;
       return sz(b) - sz(a);
     });
-    const cap = corrCapForMode(m);
-    // Pack-first: paint as soon as a real matrix exists — never drip ~10 while data sits on disk.
     const packOnly = Coins && Coins.sparkLiveOk && !Coins.sparkLiveOk();
-    const firstPaint = packOnly ? Math.min(cap, 24) : m === "global" ? Math.min(16, cap) : Math.min(20, cap);
-    const stepPaint = packOnly ? 4 : 2;
+    // Cap = every row we can seat — never a fake “10 coins” first paint.
+    let cap = Math.max(corrCapForMode(m), bySize.length);
+    const firstPaint = 1;
+    const stepPaint = packOnly ? 8 : 4;
     // Prefer ready sparklines + pairs, then size — Pump needs the full board, not a thin slice
     const withPath = [];
     const withPair = [];
@@ -1271,18 +1271,17 @@
     const poolLimit = m === "pumptires" ? Math.max(cap * 3, bySize.length) : Math.max(cap * 2, cap);
     const pool = withPath.concat(withPair).concat(rest).slice(0, poolLimit);
 
-    // Pi/desk pack warm — zero live crawl
+    // Pi/desk pack warm — zero live crawl on Pages
     if (Coins && Coins.hydrateFromDeskDisk) {
       try {
         await Coins.hydrateFromDeskDisk(pool);
       } catch (_) {}
-      // Re-bucket after disk warm so ready paths paint first
       withPath.length = 0;
       withPair.length = 0;
       rest.length = 0;
       pool.forEach(function (r) {
         if (r.sparkline && r.sparkline.length >= 12 && !r.sparkline._approx) withPath.push(r);
-        else if (r.pairAddress) withPair.push(r);
+        else if (r.pairAddress || r.address) withPair.push(r);
         else rest.push(r);
       });
       pool.length = 0;
@@ -1290,12 +1289,18 @@
         pool.push(r);
       });
     }
+    cap = Math.max(cap, withPath.length, pool.length);
 
     const seriesById = Object.create(null);
     let painted = 0;
     let progressTimer = 0;
-    // Disk paths are free. On Pages, do not open a live fetch loop for gaps.
-    const chunkSize = packOnly ? 24 : m === "global" ? 16 : m === "pumptires" ? 12 : 8;
+    // After Pi hydrate: seat every ready path immediately (no 10-coin theater).
+    withPath.forEach(function (row) {
+      if (row && row.id && row.sparkline && row.sparkline.length >= 12 && !row.sparkline._approx) {
+        seriesById[row.id] = row.sparkline;
+      }
+    });
+    const chunkSize = packOnly ? 32 : m === "global" ? 16 : m === "pumptires" ? 12 : 8;
 
     function maybeProgress(force) {
       const n = Object.keys(seriesById).length;
