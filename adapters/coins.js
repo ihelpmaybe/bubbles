@@ -723,6 +723,46 @@
     return keys;
   }
 
+  /**
+   * Public Pages / non-desk hosts: charts come from the Pi snapshot pack only.
+   * Live Gecko / Dex OHLCV thrash is blocked there — it rate-limits and starves Corr.
+   * Local desk (127.0.0.1 / localhost) may still use /api + optional live fill.
+   */
+  function sparkLiveOk() {
+    try {
+      const h = String((location && location.hostname) || "").toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "::1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let packWarmPromise = null;
+  function ensureSnapshotPackWarm() {
+    if (packWarmPromise) return packWarmPromise;
+    packWarmPromise = (async function () {
+      try {
+        const res = await fetch("data/snapshots/ohlcv-pack.json", { cache: "no-store" });
+        if (!res.ok) return null;
+        const data = await res.json();
+        const map = (data && data.byPair) || {};
+        const store = readSparkStore(true);
+        Object.keys(map).forEach(function (pair) {
+          const body = map[pair];
+          const closes = body && Array.isArray(body.closes) ? body.closes : null;
+          if (!closes || closes.length < 12) return;
+          rememberSpark(pair, closes, store);
+          const addr = String((body && body.address) || "").toLowerCase();
+          if (/^0x[a-f0-9]{40}$/.test(addr)) rememberSpark("tok:" + addr, closes, store);
+        });
+        return map;
+      } catch (_) {
+        return null;
+      }
+    })();
+    return packWarmPromise;
+  }
+
   /** Attach saved OHLCV onto rows so Corr can paint without waiting on the network. */
   function hydrateSparks(rows) {
     const list = rows || [];
@@ -754,7 +794,9 @@
   }
 
   /** Apply a byPair closes map onto rows; returns how many rows got real sparks. */
-  function applyOhlcvMap(byPair, list, store) {
+  function applyOhlcvMap(byPair, list, store, opts) {
+    opts = opts || {};
+    const trustPack = !!opts.trustPack || !sparkLiveOk();
     let n = 0;
     const map = byPair || {};
     // Token → pack row (Pump / premiere often remint a different pool than the pack key)
@@ -782,7 +824,8 @@
       if (/^0x[a-f0-9]{40}$/.test(rememberAs)) rememberSpark(rememberAs, closes, store);
       if (/^0x[a-f0-9]{40}$/.test(tok)) rememberSpark("tok:" + tok, closes, store);
       const ref = Number(row.priceUsd) || 0;
-      if (!closesMatchRef(closes, ref)) return;
+      // Pi pack is the site backend — don't reject it for a drifted Dex USD tick on Pages.
+      if (!trustPack && !closesMatchRef(closes, ref)) return;
       row.sparkline = closes;
       n++;
     });
@@ -793,12 +836,9 @@
   async function hydrateFromSnapshotPack(rows) {
     const list = rows || [];
     try {
-      const res = await fetch("data/snapshots/ohlcv-pack.json", { cache: "no-store" });
-      if (!res.ok) return 0;
-      const data = await res.json();
-      const map = (data && data.byPair) || {};
+      const map = (await ensureSnapshotPackWarm()) || {};
       if (!Object.keys(map).length) return 0;
-      return applyOhlcvMap(map, list, readSparkStore(true));
+      return applyOhlcvMap(map, list, readSparkStore(true), { trustPack: true });
     } catch (_) {
       return 0;
     }
@@ -856,6 +896,11 @@
   /** Background-fill top pairs so the next Corr open is instant. */
   function warmSparks(rows, limit) {
     const list = (rows || []).slice(0, Math.max(0, limit || 40));
+    // Public face: warm from Pi pack only — never open a live OHLCV crawl.
+    if (!sparkLiveOk()) {
+      hydrateFromSnapshotPack(list).catch(function () {});
+      return;
+    }
     let i = 0;
     function next() {
       if (i >= list.length) return;
@@ -924,6 +969,7 @@
     const token = String(opts.token || opts.address || "").toLowerCase();
     const ref = Number(opts.priceUsd) || 0;
     const alts = Array.isArray(opts.altPairs) ? opts.altPairs : [];
+    const liveOk = sparkLiveOk() && !opts.packOnly;
     const pairs = [key]
       .concat(alts)
       .map(function (p) {
@@ -936,10 +982,33 @@
     if (!pairs.length && !/^0x[a-f0-9]{40}$/.test(token)) return null;
 
     const cacheKey = pairs[0] || "tok:" + token;
-    if (sparkCache[cacheKey] && sparkCache[cacheKey].length >= 12 && closesMatchRef(sparkCache[cacheKey], ref)) {
-      return sparkCache[cacheKey];
+    function acceptCached(closes) {
+      if (!(closes && closes.length >= 12)) return null;
+      // Pages trusts Pi/local cache; desk still guards against wrong-side pools.
+      if (liveOk && !closesMatchRef(closes, ref)) return null;
+      return closes;
+    }
+    if (acceptCached(sparkCache[cacheKey])) return sparkCache[cacheKey];
+    if (/^0x[a-f0-9]{40}$/.test(token) && acceptCached(sparkCache["tok:" + token])) {
+      return sparkCache["tok:" + token];
     }
     if (sparkFailAt[cacheKey] && Date.now() - sparkFailAt[cacheKey] < SPARK_FAIL_TTL) return null;
+
+    // Public site: load Pi pack into cache, then stop — no Gecko / Dex OHLCV crawl.
+    if (!liveOk) {
+      await ensureSnapshotPackWarm();
+      if (acceptCached(sparkCache[cacheKey])) return sparkCache[cacheKey];
+      if (/^0x[a-f0-9]{40}$/.test(token) && acceptCached(sparkCache["tok:" + token])) {
+        return sparkCache["tok:" + token];
+      }
+      const storePack = readSparkStore(true);
+      const hitPack = storePack[cacheKey] || (token ? storePack["tok:" + token] : null);
+      if (hitPack && acceptCached(hitPack.closes)) {
+        sparkCache[cacheKey] = hitPack.closes;
+        return hitPack.closes;
+      }
+      return null;
+    }
 
     const storeFresh = readSparkStore(false);
     const storeStale = readSparkStore(true);
@@ -1141,7 +1210,9 @@
     fetchPoolSpark: fetchPoolSpark,
     hydrateSparks: hydrateSparks,
     hydrateFromDeskDisk: hydrateFromDeskDisk,
+    hydrateFromSnapshotPack: hydrateFromSnapshotPack,
     warmSparks: warmSparks,
+    sparkLiveOk: sparkLiveOk,
     WINDOW_OPTIONS: WINDOW_OPTIONS,
   };
   if (global.BubblesAdapter) global.BubblesAdapter.register("coins", global.BubblesCoins);

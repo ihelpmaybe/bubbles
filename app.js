@@ -1020,9 +1020,13 @@
         ? '<span class="muted">~' +
           depth +
           " hourly bars cached" +
-          (depth < want ? " · refilling toward " + want + "…" : "") +
+          (depth < want
+            ? Coins.sparkLiveOk && !Coins.sparkLiveOk()
+              ? " · Pi pack depth"
+              : " · refilling toward " + want + "…"
+            : "") +
           "</span>"
-        : '<span class="muted">waiting on price paths</span>') +
+        : '<span class="muted">waiting on Pi chart pack</span>') +
       (extra ? '<span class="muted">' + F.esc(extra) + "</span>" : "");
   }
 
@@ -1046,6 +1050,14 @@
 
   async function refillCorrSeriesIfThin(pack, lookback, gen) {
     if (!pack || !pack.ranked || !Coins.fetchPoolSpark) return pack;
+    // Public Pages: Pi pack only — do not open a live Gecko/Dex refill crawl.
+    if (Coins.sparkLiveOk && !Coins.sparkLiveOk()) {
+      try {
+        if (Coins.hydrateFromSnapshotPack) await Coins.hydrateFromSnapshotPack(pack.ranked);
+      } catch (_) {}
+      paintCorrLookbackBadge();
+      return pack;
+    }
     if (corrRefillBusy) {
       corrRefillQueued = { pack: pack, lookback: lookback, gen: gen };
       return pack;
@@ -1120,10 +1132,10 @@
           els.corrEmpty,
           !clean.length,
           lookback === "d30"
-            ? "1m needs ~month of hourly paths — leave Corr open while charts refill, then click 1m again"
-            : "Need real hourly price paths for " +
+            ? "1m needs a deeper Pi chart pack — deliver fresh snapshots, then reload"
+            : "Need Pi-delivered hourly paths for " +
                 modeLabel(mode) +
-                " — leave Corr open so the cache can fill, then refresh"
+                " — deliver the Bubbles pack, then reload"
         );
         setEmpty(els.empty, false);
         setEmpty(els.heatEmpty, false);
