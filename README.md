@@ -54,23 +54,24 @@ See [`kit/EMBED.md`](kit/EMBED.md). Load `kit/pack.js` + `kit/pack-paint.js` + t
 
 ## Pi data store
 
-Heavy chart work (Corr monthly hour bars across ~60 pairs) is fished on the Pi USB, not on every click.
+The Pi fishes upstream APIs. The public site only loads delivered snapshots (no live DexScreener on Pages).
 
-| Snapshot | Job |
-|----------|-----|
-| `data/snapshots/pulse-raw.json` | Dex boosts |
-| `data/snapshots/pulse-tokens.json` | Seed tokens in Dex batches of 30 |
-| `data/snapshots/ohlcv-pack.json` | Slim hour closes for Corr |
-| `data/snapshots/global-latest.json` | CoinGecko markets (sparklines stripped) |
+Two pools on purpose:
 
-Fish: `raspberry-pi/bubbles-data/fetch-snapshots.mjs` (5-min light timer; OHLCV self-gates ~45m).
+| Face | Timeframe | Snapshot |
+|------|-----------|----------|
+| Bubbles / Heat | Intraday / 24h board | `pulse-raw.json`, `pulse-tokens.json` |
+| Correlation | Weekly / monthly paths | `ohlcv-pack.json` (hourly closes) |
+| Global | Markets | `global-latest.json` |
 
-Deliver into this repo for Pages:
+Corr defaults to **weekly** (monthly available). Daily lookback is not the primary Corr path — that board is not the same job as the bubble map.
+
+Fish: `raspberry-pi/bubbles-data/fetch-snapshots.mjs` (light timer; OHLCV gap-only, polite).
+
+Deliver:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File raspberry-pi/bubbles-data/deliver-to-bubbles.ps1
 ```
 
-The face prefers those files (and seeds local `.cache/ohlcv` for desk). Live Dex / Gecko is failover only. The Pi is not a public API.
-
-Local desk: `node _serve.js`.
+Local desk: `node _serve.js`. The Pi is not a public API.

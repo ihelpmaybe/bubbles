@@ -400,11 +400,12 @@
     els.legend.textContent = text;
   }
 
-  // Corr lookback only — daily / weekly / monthly (never 5m / 1h / 6h).
+  // Corr = higher timeframe only (weekly/monthly first). Daily is optional leftover.
+  // Bubbles/Heat use a different pool (Pi pulse-tokens / h24 board snaps) — not this list.
   const CORR_WINDOWS = [
-    { value: "d1", label: "Daily" },
     { value: "d7", label: "Weekly" },
     { value: "d30", label: "Monthly" },
+    { value: "d1", label: "Daily" },
   ];
 
   function rebuildWindowSeg(options, value) {
@@ -442,10 +443,16 @@
 
   function windowOptionsForFace() {
     if (layout === "correlation") {
+      // Pump/Pulse Corr: weekly + monthly. Daily stays off the primary path.
+      if (mode === "pumptires" || mode === "coins") {
+        return CORR_WINDOWS.filter(function (o) {
+          return o.value !== "d1";
+        });
+      }
       // Global CG sparks are ~7d — Monthly (d30) cannot fill enough daily returns.
       if (mode === "global") {
         return CORR_WINDOWS.filter(function (o) {
-          return o.value !== "d30";
+          return o.value === "d7";
         });
       }
       return CORR_WINDOWS;
