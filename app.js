@@ -1160,10 +1160,10 @@
   }
 
   function corrCapForMode(m) {
-    const dex = window.BubblesDexBatch;
-    // Sit on DexScreener's 30-address batch: pack = 2 requests (60). Global uses same size for a calm matrix.
-    const pack = (dex && dex.WAVE && dex.WAVE.pack) || 60;
-    return pack;
+    // Dense matrix when Pi pack is rich — not a Dex-batch-sized ceiling.
+    if (m === "global") return 40;
+    if (m === "pumptires") return 48;
+    return 48;
   }
 
   /** Belt: never let another board's rows into this mode's matrix. */
@@ -1255,10 +1255,10 @@
       return sz(b) - sz(a);
     });
     const cap = corrCapForMode(m);
-    // Paint as soon as a tiny matrix exists, then grow it
-    // First paint: Global denser; Pulse/Pump show more than 4 so the board doesn't look broken mid-load.
-    const firstPaint = m === "global" ? Math.min(12, cap) : Math.min(10, cap);
-    const stepPaint = 2;
+    // Pack-first: paint as soon as a real matrix exists — never drip ~10 while data sits on disk.
+    const packOnly = Coins && Coins.sparkLiveOk && !Coins.sparkLiveOk();
+    const firstPaint = packOnly ? Math.min(cap, 24) : m === "global" ? Math.min(16, cap) : Math.min(20, cap);
+    const stepPaint = packOnly ? 4 : 2;
     // Prefer ready sparklines + pairs, then size — Pump needs the full board, not a thin slice
     const withPath = [];
     const withPair = [];
@@ -1271,7 +1271,7 @@
     const poolLimit = m === "pumptires" ? Math.max(cap * 3, bySize.length) : Math.max(cap * 2, cap);
     const pool = withPath.concat(withPair).concat(rest).slice(0, poolLimit);
 
-    // Desk disk bulk warm (local _serve) — skips the slow Gecko queue
+    // Pi/desk pack warm — zero live crawl
     if (Coins && Coins.hydrateFromDeskDisk) {
       try {
         await Coins.hydrateFromDeskDisk(pool);
@@ -1294,8 +1294,8 @@
     const seriesById = Object.create(null);
     let painted = 0;
     let progressTimer = 0;
-    // Disk-warmed paths are free; keep concurrency up for the rest
-    const chunkSize = m === "global" ? 16 : m === "pumptires" ? 12 : 8;
+    // Disk paths are free. On Pages, do not open a live fetch loop for gaps.
+    const chunkSize = packOnly ? 24 : m === "global" ? 16 : m === "pumptires" ? 12 : 8;
 
     function maybeProgress(force) {
       const n = Object.keys(seriesById).length;
@@ -1352,19 +1352,27 @@
             return;
           }
           if ((row.pairAddress || row.address) && Coins.fetchPoolSpark) {
+            if (packOnly) {
+              // Public face: pack miss → queue want for Pi. No live API.
+              if (Coins.requestChart) {
+                Coins.requestChart({
+                  address: row.address,
+                  pairAddress: row.pairAddress,
+                  symbol: row.symbol || "",
+                });
+              }
+              return;
+            }
             const pts = await Coins.fetchPoolSpark(row.pairAddress || row.address, {
               token: row.address,
               priceUsd: row.priceUsd,
               altPairs: row.altPairs || [],
-              // Pulse / Pump pairs often fail pool OHLCV vs USD ref — token path fills the matrix.
-              // Global uses CoinGecko sparks (no pair) — token fetch does not apply.
               allowToken: m === "pumptires" || m === "coins",
             });
             if (pts && pts.length >= 12) {
               seriesById[row.id] = pts;
               scheduleProgress();
             } else if (Coins.requestChart) {
-              // Not in pack → queue Pi/desk summon (no public Dex crawl).
               Coins.requestChart({
                 address: row.address,
                 pairAddress: row.pairAddress,

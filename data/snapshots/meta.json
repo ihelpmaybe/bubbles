@@ -1,2 +1,2 @@
-﻿{"from":"/mnt/pi-data/bubbles/snapshots","files":["pulse-raw.json","global-latest.json","pulse-tokens.json","ohlcv-pack.json"],"delivered":"2026-12-13T12:40:44.0235973Z"}
+﻿{"from":"disk-cache","files":["ohlcv-pack.json","pulse-raw.json","pulse-tokens.json","global-latest.json"],"delivered":"2026-12-13T12:45:15.9880186Z","pairs":192}
 
