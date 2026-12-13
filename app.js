@@ -1363,6 +1363,13 @@
             if (pts && pts.length >= 12) {
               seriesById[row.id] = pts;
               scheduleProgress();
+            } else if (Coins.requestChart) {
+              // Not in pack → queue Pi/desk summon (no public Dex crawl).
+              Coins.requestChart({
+                address: row.address,
+                pairAddress: row.pairAddress,
+                symbol: row.symbol || "",
+              });
             }
           }
         })

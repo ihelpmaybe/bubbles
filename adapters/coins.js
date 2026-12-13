@@ -1192,6 +1192,75 @@
       .slice(0, n || 5);
   }
 
+  const WANT_STORE_KEY = "bubbles-chart-wants-v1";
+  const wantPosted = Object.create(null);
+
+  function readWantStore() {
+    try {
+      const bag = global.localStorage;
+      if (!bag) return [];
+      const raw = JSON.parse(bag.getItem(WANT_STORE_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeWantStore(list) {
+    try {
+      const bag = global.localStorage;
+      if (!bag) return;
+      bag.setItem(WANT_STORE_KEY, JSON.stringify((list || []).slice(-200)));
+    } catch (_) {}
+  }
+
+  /**
+   * Summon chart data for a coin we are not holding yet.
+   * Desk: POST /api/want-chart → local fish + wants.json for Pi.
+   * Pages: stash want locally; next Pi summon/deliver picks it up from the desk bridge.
+   */
+  function requestChart(opts) {
+    opts = opts || {};
+    const address = String(opts.address || opts.token || "").toLowerCase();
+    const pairAddress = String(opts.pairAddress || opts.pair || "").toLowerCase();
+    const symbol = String(opts.symbol || "");
+    if (!/^0x[a-f0-9]{40}$/.test(address) && !/^0x[a-f0-9]{40}$/.test(pairAddress)) {
+      return Promise.resolve({ ok: false, queued: false });
+    }
+    const key = pairAddress || address;
+    const entry = {
+      address: /^0x[a-f0-9]{40}$/.test(address) ? address : "",
+      pairAddress: /^0x[a-f0-9]{40}$/.test(pairAddress) ? pairAddress : "",
+      symbol: symbol,
+      at: new Date().toISOString(),
+    };
+    const list = readWantStore().filter(function (w) {
+      const k = String((w && (w.pairAddress || w.address)) || "").toLowerCase();
+      return k && k !== key;
+    });
+    list.push(entry);
+    writeWantStore(list);
+
+    if (wantPosted[key] && Date.now() - wantPosted[key] < 60 * 1000) {
+      return Promise.resolve({ ok: true, queued: true, deduped: true });
+    }
+    wantPosted[key] = Date.now();
+
+    return fetch("/api/want-chart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entry),
+    })
+      .then(function (res) {
+        if (!res.ok) return { ok: false, queued: true, local: true };
+        return res.json();
+      })
+      .catch(function () {
+        // Pages has no desk API — local want still matters once the bridge runs.
+        return { ok: true, queued: true, local: true };
+      });
+  }
+
   global.BubblesCoins = {
     load: load,
     sizeValue: sizeValue,
@@ -1213,6 +1282,7 @@
     hydrateFromSnapshotPack: hydrateFromSnapshotPack,
     warmSparks: warmSparks,
     sparkLiveOk: sparkLiveOk,
+    requestChart: requestChart,
     WINDOW_OPTIONS: WINDOW_OPTIONS,
   };
   if (global.BubblesAdapter) global.BubblesAdapter.register("coins", global.BubblesCoins);
