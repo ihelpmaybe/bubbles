@@ -8,4 +8,6 @@ _probe_*.mjs
 _probe_*.js
 _check_*.js
 _build_*.js
-data/snapshots/
+# Keep delivered Pi packs shippable (Pages Corr needs them). Ignore only scratch.
+data/snapshots/*.tmp
+data/snapshots/*.bak

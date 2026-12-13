@@ -81,20 +81,41 @@
     return 0;
   }
 
+  /** Dex % is for the base leg — invert when our token is the quote. */
+  function invertPct(p) {
+    const x = Number(p);
+    if (!Number.isFinite(x)) return 0;
+    const denom = 1 + x / 100;
+    if (!(Math.abs(denom) > 1e-9)) return 0;
+    return (1 / denom - 1) * 100;
+  }
+
   function rowFromPair(pair, opts) {
     opts = opts || {};
     const base = pair.baseToken || {};
-    const addr = String(base.address || opts.address || "").toLowerCase();
-    const isBase = String((pair.baseToken && pair.baseToken.address) || "").toLowerCase() === addr;
+    const quote = pair.quoteToken || {};
+    const want = opts.address ? String(opts.address).toLowerCase() : "";
+    const baseAddr = String(base.address || "").toLowerCase();
+    const quoteAddr = String(quote.address || "").toLowerCase();
+    const isQuoteSide = want && want === quoteAddr && want !== baseAddr;
+    const tok = isQuoteSide ? quote : base;
+    const addr = String(tok.address || want || baseAddr || "").toLowerCase();
+    const isBase = !isQuoteSide;
+    const pc = (pair.priceChange) || {};
     const windows = isBase
       ? {
-          m5: Number(pair.priceChange && pair.priceChange.m5) || 0,
-          h1: Number(pair.priceChange && pair.priceChange.h1) || 0,
-          h6: Number(pair.priceChange && pair.priceChange.h6) || 0,
-          h24: Number(pair.priceChange && pair.priceChange.h24) || 0,
+          m5: Number(pc.m5) || 0,
+          h1: Number(pc.h1) || 0,
+          h6: Number(pc.h6) || 0,
+          h24: Number(pc.h24) || 0,
         }
-      : { m5: 0, h1: 0, h6: 0, h24: 0 };
-    const symbol = opts.symbol || base.symbol || "?";
+      : {
+          m5: invertPct(pc.m5),
+          h1: invertPct(pc.h1),
+          h6: invertPct(pc.h6),
+          h24: invertPct(pc.h24),
+        };
+    const symbol = opts.symbol || tok.symbol || "?";
     const premiereRank = PREMIERE.indexOf(addr);
     const premiere = premiereRank >= 0;
     const pin = premiere;
@@ -110,7 +131,7 @@
       kind: "coin",
       shape: "circle",
       label: symbol,
-      name: opts.name || base.name || symbol,
+      name: opts.name || tok.name || symbol,
       symbol: symbol,
       imageUrl:
         (pair.info && pair.info.imageUrl) ||
@@ -130,6 +151,7 @@
       premiereRank: premiere ? premiereRank : -1,
       pairAddress: pair.pairAddress || "",
       sparkline: spark,
+      quoteSide: isQuoteSide,
     };
   }
 
@@ -138,10 +160,12 @@
     if (!dex) throw new Error("BubblesPumpTires: kit/dex-batch.js required");
     const byAddr = await dex.fetchBestPairsByToken(addresses, {
       chainId: "pulsechain",
-      sides: "base",
+      sides: "both",
       pairScore: pairScore,
     });
-    return Array.from(byAddr.values());
+    return Array.from(byAddr.entries()).map(function (entry) {
+      return { address: entry[0], pair: entry[1] };
+    });
   }
 
   async function loadSeedAddresses() {
@@ -182,9 +206,12 @@
     seeds = head.concat(rest).slice(0, wide);
 
     const pairs = await fetchTokens(seeds);
+    const wantSet = new Set(seeds);
     const byId = new Map();
-    pairs.forEach(function (p) {
-      const row = rowFromPair(p);
+    pairs.forEach(function (entry) {
+      const addr = String(entry.address || "").toLowerCase();
+      if (wantSet.size && !wantSet.has(addr)) return;
+      const row = rowFromPair(entry.pair, { address: addr });
       if (skipFace(row.address)) return;
       if (row.liquidity < 400 && !row.pin) return;
       const prev = byId.get(row.id);
@@ -206,7 +233,7 @@
       colorOptions: COLOR_OPTIONS,
       filterOptions: FILTER_OPTIONS,
       windowOptions: WINDOW_OPTIONS,
-      defaults: { size: "volume", color: "change", window: "h24", filter: "all" },
+      defaults: { size: "volume", color: "change", window: "h24", filter: "premiere" },
       fetchedAt: Date.now(),
     };
   }
@@ -304,6 +331,8 @@
       sparkline: row.sparkline || [],
       stats: stats,
       _pairAddress: row.pairAddress || "",
+      _token: row.address || "",
+      _priceUsd: row.priceUsd || 0,
     };
   }
 

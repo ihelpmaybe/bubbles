@@ -113,6 +113,15 @@
     "9INCH", "SLOAD", "MULE", "pTGC", "pMINT", "LEGAL", "DOUBT", "XYZ", "VOUCH", "PHIAT",
   ];
 
+  /** When our token is the quote leg, Dex % is for the base — invert for the token. */
+  function invertPct(p) {
+    const x = Number(p);
+    if (!Number.isFinite(x)) return 0;
+    const denom = 1 + x / 100;
+    if (!(Math.abs(denom) > 1e-9)) return 0;
+    return (1 / denom - 1) * 100;
+  }
+
   function changeOf(pair, window) {
     const pc = (pair && pair.priceChange) || {};
     if (window === "m5") return Number(pc.m5);
@@ -253,15 +262,21 @@
     const symbol = opts.symbol || tok.symbol || "?";
     const liq = Number(pair.liquidity && pair.liquidity.usd) || 0;
     const vol = Number(pair.volume && pair.volume.h24) || 0;
-    // marketCap/fdv and priceChange are base-token fields on DexScreener.
+    // marketCap/fdv are base-token fields on DexScreener.
     const mcap = isQuoteSide ? 0 : Number(pair.marketCap || pair.fdv) || 0;
+    const pc = (pair.priceChange) || {};
     const windows = isQuoteSide
-      ? { m5: 0, h1: 0, h6: 0, h24: 0 }
+      ? {
+          m5: invertPct(pc.m5),
+          h1: invertPct(pc.h1),
+          h6: invertPct(pc.h6),
+          h24: invertPct(pc.h24),
+        }
       : {
-          m5: Number(pair.priceChange && pair.priceChange.m5) || 0,
-          h1: Number(pair.priceChange && pair.priceChange.h1) || 0,
-          h6: Number(pair.priceChange && pair.priceChange.h6) || 0,
-          h24: Number(pair.priceChange && pair.priceChange.h24) || 0,
+          m5: Number(pc.m5) || 0,
+          h1: Number(pc.h1) || 0,
+          h6: Number(pc.h6) || 0,
+          h24: Number(pc.h24) || 0,
         };
     const pin = !!opts.pin || PIN_PULSE.has(addr);
     const tx = (pair.txns && pair.txns.h24) || {};
@@ -738,9 +753,61 @@
     return n;
   }
 
-  /** One-shot desk disk warm — pulls many pool closes without burning the Gecko queue. */
+  /** Apply a byPair closes map onto rows; returns how many rows got real sparks. */
+  function applyOhlcvMap(byPair, list, store) {
+    let n = 0;
+    const map = byPair || {};
+    // Token → pack row (Pump / premiere often remint a different pool than the pack key)
+    const byAddr = Object.create(null);
+    Object.keys(map).forEach(function (pairKey) {
+      const body = map[pairKey];
+      const addr = String((body && body.address) || "").toLowerCase();
+      if (/^0x[a-f0-9]{40}$/.test(addr) && !byAddr[addr]) {
+        byAddr[addr] = { pairKey: pairKey, body: body };
+      }
+    });
+    (list || []).forEach(function (row) {
+      if (!row) return;
+      if (row.sparkline && row.sparkline.length >= 12 && !row.sparkline._approx) return;
+      const pair = String(row.pairAddress || "").toLowerCase();
+      const tok = String(row.address || "").toLowerCase();
+      let body = /^0x[a-f0-9]{40}$/.test(pair) ? map[pair] : null;
+      let rememberAs = pair;
+      if (!(body && Array.isArray(body.closes) && body.closes.length >= 12) && /^0x[a-f0-9]{40}$/.test(tok) && byAddr[tok]) {
+        body = byAddr[tok].body;
+        rememberAs = /^0x[a-f0-9]{40}$/.test(pair) ? pair : byAddr[tok].pairKey;
+      }
+      const closes = body && Array.isArray(body.closes) ? body.closes : null;
+      if (!closes || closes.length < 12) return;
+      if (/^0x[a-f0-9]{40}$/.test(rememberAs)) rememberSpark(rememberAs, closes, store);
+      if (/^0x[a-f0-9]{40}$/.test(tok)) rememberSpark("tok:" + tok, closes, store);
+      const ref = Number(row.priceUsd) || 0;
+      if (!closesMatchRef(closes, ref)) return;
+      row.sparkline = closes;
+      n++;
+    });
+    return n;
+  }
+
+  /** Pages + desk: Pi-delivered pack under data/snapshots (no live Gecko). */
+  async function hydrateFromSnapshotPack(rows) {
+    const list = rows || [];
+    try {
+      const res = await fetch("data/snapshots/ohlcv-pack.json", { cache: "no-store" });
+      if (!res.ok) return 0;
+      const data = await res.json();
+      const map = (data && data.byPair) || {};
+      if (!Object.keys(map).length) return 0;
+      return applyOhlcvMap(map, list, readSparkStore(true));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /** One-shot warm — prefer Pi snapshot pack, then local desk disk API. */
   async function hydrateFromDeskDisk(rows) {
     const list = rows || [];
+    let n = await hydrateFromSnapshotPack(list);
     const need = [];
     const byPair = Object.create(null);
     list.forEach(function (row) {
@@ -754,8 +821,7 @@
       }
       byPair[pair].push(row);
     });
-    if (!need.length) return 0;
-    let n = 0;
+    if (!need.length) return n;
     const store = readSparkStore(true);
     for (let i = 0; i < need.length; i += 80) {
       const chunk = need.slice(i, i + 80);
@@ -781,7 +847,7 @@
           });
         });
       } catch (_) {
-        /* desk-only helper */
+        /* desk-only helper / Pages has no /api */
       }
     }
     return n;
@@ -837,7 +903,8 @@
   /** Last close must sit near Dex USD — catches stable-side pool OHLCV (~$1 vs tiny token). */
   function closesMatchRef(closes, priceUsd) {
     const ref = Number(priceUsd);
-    if (!(ref > 0) || !closes || !closes.length) return true;
+    // Missing ref used to return true and admit junk (~$1 legs). Fail closed.
+    if (!(ref > 0) || !closes || !closes.length) return false;
     const last = Number(closes[closes.length - 1]);
     if (!(last > 0)) return false;
     const ratio = last / ref;
@@ -972,13 +1039,15 @@
           closes = null;
         }
       }
-      // Token OHLCV is slow / often 401 and serializes the whole desk queue — opt-in only.
-      if (!closes && opts.allowToken && tok && !sparkFailAt["tok-dead"]) {
+      // Token OHLCV is slow / often 401 — opt-in only. Fail per token, never a global latch
+      // (one bad pair used to set tok-dead and starve the whole Corr board for ~75s).
+      const tokFailKey = tok ? "tok:" + tok : "";
+      if (!closes && opts.allowToken && tok && !(tokFailKey && sparkFailAt[tokFailKey])) {
         try {
           closes = await fromTokenProxy();
-          if (!closes) sparkFailAt["tok-dead"] = Date.now();
+          if (!closes && tokFailKey) sparkFailAt[tokFailKey] = Date.now();
         } catch (_) {
-          sparkFailAt["tok-dead"] = Date.now();
+          if (tokFailKey) sparkFailAt[tokFailKey] = Date.now();
           closes = null;
         }
       }
@@ -1027,6 +1096,8 @@
       sparkline: spark,
       stats: stats,
       _pairAddress: row.pairAddress || "",
+      _token: row.address || "",
+      _priceUsd: row.priceUsd || 0,
     };
   }
 

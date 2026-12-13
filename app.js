@@ -36,12 +36,16 @@
     faceTitle: document.querySelector(".face-title"),
     inspEmpty: document.querySelector(".insp-empty"),
     inspBody: document.querySelector(".insp-body"),
+    inspClose: document.getElementById("inspClose"),
+    inspHide: document.getElementById("inspHide"),
     inspImg: document.getElementById("inspImg"),
     inspTitle: document.getElementById("inspTitle"),
     inspSub: document.getElementById("inspSub"),
     inspSpark: document.getElementById("inspSpark"),
     inspStats: document.getElementById("inspStats"),
     inspLink: document.getElementById("inspLink"),
+    inspector: document.getElementById("inspector"),
+    boardRestore: document.getElementById("boardRestore"),
     breadth: document.getElementById("breadth"),
     windowSeg: document.getElementById("windowSeg"),
     workspace: document.querySelector(".workspace"),
@@ -60,11 +64,24 @@
     corrHoverPair: document.getElementById("corrHoverPair"),
     corrHoverR: document.getElementById("corrHoverR"),
     corrHoverTag: document.getElementById("corrHoverTag"),
+    corrSettingsSlot: document.getElementById("corrSettingsSlot"),
+    corrSettings: document.getElementById("corrSettings"),
+    corrSettingsBtn: document.getElementById("corrSettingsBtn"),
+    corrSettingsClose: document.getElementById("corrSettingsClose"),
     corrLoad: document.getElementById("corrLoad"),
     corrLoadTitle: document.getElementById("corrLoadTitle"),
     corrLoadBar: document.getElementById("corrLoadBar"),
     corrLoadMeta: document.getElementById("corrLoadMeta"),
   };
+
+  function setCorrSettingsOpen(open) {
+    if (!els.corrSettings) return;
+    const on = !!open;
+    els.corrSettings.hidden = !on;
+    if (els.corrSettingsBtn) {
+      els.corrSettingsBtn.setAttribute("aria-expanded", on ? "true" : "false");
+    }
+  }
 
   let mode = "coins";
   let layout = "bubbles";
@@ -78,10 +95,13 @@
   let corrPack = null;
   let corrLookback = "d7";
   let corrRefillBusy = false;
-  const CORR_HIDE_KEY = "bubbles-corr-hide";
+  let corrRefillQueued = null;
+  const CORR_HIDE_KEY = "bubbles-corr-hide-v2";
+  const CORR_HIDE_LEGACY = "bubbles-corr-hide";
+  const CORR_FILTER_KEY = "bubbles-corr-filter-v1";
   const CORR_PACK_KEY = "bubbles-corr-pack-v2";
   const CORR_PACK_TTL = 24 * 60 * 60 * 1000;
-  let corrHidden = loadCorrHidden();
+  let corrHidden = new Set();
   const modeCache = Object.create(null);
   const MODE_TTL = {
     coins: 60 * 1000,
@@ -117,12 +137,23 @@
     return pack;
   }
 
+  /** Narrow layout: inspector overlays the map. Hover must not open it or the panel
+   * steals the pointer → leave → close → flash. Wide layout keeps a side panel. */
+  function inspectorOverlaysMap() {
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 899px)").matches
+    );
+  }
+
   function onMapHover(row) {
     if (!row || !bundle) {
       hoverLine = "";
       const surf = activeSurface();
-      if (!surf.focusId) clearInspector();
-      else {
+      if (!surf.focusId) {
+        // Hover never pins on overlay; no focus → panel must be closed (Close / retap / empty tap).
+        clearInspector();
+      } else {
         const keep =
           (surf.shown || []).find(function (d) {
             return d.id === surf.focusId;
@@ -137,15 +168,34 @@
     }
     const adapter = adapterFor(mode);
     hoverLine = adapter.hoverText(row, els.window.value);
-    paintInspector(adapter.inspect(row, els.window.value));
+    // Overlay: status + bubble glow only. Click pins the inspector (focusId).
+    if (!inspectorOverlaysMap() || activeSurface().focusId === row.id) {
+      paintInspector(adapter.inspect(row, els.window.value));
+    }
     showStatus();
   }
 
   function onMapOpen(row) {
     if (!row) return;
+    // Pin details only — Dex/Gecko opens from the inspector link (auto-tabs fight focus).
     paintInspector(adapterFor(mode).inspect(row, els.window.value));
-    if (layout === "bubbles" && row.href) {
-      window.open(row.href, "_blank", "noopener,noreferrer");
+  }
+
+  function hideBoardId(id, opts) {
+    const key = String(id || "");
+    if (!key) return;
+    corrHidden.add(key);
+    saveCorrHidden();
+    syncBoardRestore();
+    if (!(opts && opts.skipApply)) apply();
+    dismissInspector();
+  }
+
+  function syncBoardRestore() {
+    const n = corrHidden.size;
+    if (els.boardRestore) {
+      els.boardRestore.hidden = n < 1;
+      els.boardRestore.textContent = n ? "Restore " + n : "Restore";
     }
   }
 
@@ -157,6 +207,11 @@
     },
     onHover: onMapHover,
     onOpen: onMapOpen,
+    onPop: function (id) {
+      // Pop removes for good on this device (same list as Corr ×)
+      hideBoardId(id, { skipApply: true });
+      setStatus("Removed — Restore " + corrHidden.size + " in the top bar");
+    },
     onStatus: function (text) {
       els.status.textContent = text;
     },
@@ -214,24 +269,23 @@
     }
     function chip(p, kind, label) {
       return (
-        '<span class="corr-extreme is-' +
+        '<div class="corr-extreme is-' +
         kind +
-        '" title="' +
+        '" role="listitem" title="' +
         F.esc((label ? label + " · " : "") + p.a + " × " + p.b) +
         '"><span class="corr-extreme-tag">' +
         F.esc(label || "") +
-        "</span><span>" +
+        '</span><span class="corr-extreme-pair">' +
         F.esc(p.a) +
         " × " +
         F.esc(p.b) +
         '</span><span class="r">' +
         (Number.isFinite(p.r) ? (p.r >= 0 ? "+" : "") + p.r.toFixed(2) : "n/a") +
-        "</span></span>"
+        "</span></div>"
       );
     }
     // Opportunities first (opposite + independent); clones last and muted
-    els.corrExtremes.hidden = false;
-    els.corrExtremes.innerHTML =
+    const look =
       lo
         .slice(0, 5)
         .map(function (p) {
@@ -243,13 +297,21 @@
         .map(function (p) {
           return chip(p, "mid", "look");
         })
-        .join("") +
-      hi
-        .slice(0, 3)
-        .map(function (p) {
-          return chip(p, "hi", "skip");
-        })
         .join("");
+    const skip = hi
+      .slice(0, 3)
+      .map(function (p) {
+        return chip(p, "hi", "skip");
+      })
+      .join("");
+    els.corrExtremes.hidden = false;
+    els.corrExtremes.innerHTML =
+      (look
+        ? '<div class="corr-extremes-head">Opportunities</div>' + look
+        : "") +
+      (skip
+        ? '<div class="corr-extremes-head is-mute">Clones · skip</div>' + skip
+        : "");
   }
 
   function setStatus(text) {
@@ -282,8 +344,10 @@
         (hid ? " · " + hid + " removed" : "");
     } else {
       const total = matchedCount || n;
+      const hid = corrHidden.size;
       cap =
-        total > n ? "Showing " + n + " of " + total + " (largest by size metric)" : String(n);
+        (total > n ? "Showing " + n + " of " + total + " (largest by size metric)" : String(n)) +
+        (hid ? " · " + hid + " removed" : "");
     }
     const when = bundle.fetchedAt
       ? " · " + new Date(bundle.fetchedAt).toLocaleTimeString()
@@ -377,13 +441,26 @@
   }
 
   function windowOptionsForFace() {
-    if (layout === "correlation") return CORR_WINDOWS;
+    if (layout === "correlation") {
+      // Global CG sparks are ~7d — Monthly (d30) cannot fill enough daily returns.
+      if (mode === "global") {
+        return CORR_WINDOWS.filter(function (o) {
+          return o.value !== "d30";
+        });
+      }
+      return CORR_WINDOWS;
+    }
     if (!bundle) return CORR_WINDOWS;
     return bundle.windowOptions || adapterFor(mode).WINDOW_OPTIONS || CORR_WINDOWS;
   }
 
   function defaultWindowForFace() {
-    if (layout === "correlation") return "d7";
+    if (layout === "correlation") {
+      if (mode === "global" && (corrLookback === "d30" || (els.window && els.window.value === "d30"))) {
+        return "d7";
+      }
+      return "d7";
+    }
     return (bundle && bundle.defaults && bundle.defaults.window) || "h24";
   }
 
@@ -460,7 +537,11 @@
     if (!bundle) return;
     fillSelect(els.size, bundle.sizeOptions, preferredSizeForLayout() || bundle.defaults.size);
     fillSelect(els.color, bundle.colorOptions, bundle.defaults.color);
-    fillSelect(els.filter, bundle.filterOptions, bundle.defaults.filter);
+    const filterWant =
+      layout === "correlation"
+        ? loadCorrFilterPref(mode) || bundle.defaults.filter
+        : bundle.defaults.filter;
+    fillSelect(els.filter, bundle.filterOptions, filterWant);
     els.windowWrap.hidden = mode === "creators";
     if (els.colorWrap) {
       els.colorWrap.hidden = !bundle.colorOptions || bundle.colorOptions.length < 2;
@@ -478,8 +559,18 @@
   function clearInspector() {
     els.inspEmpty.hidden = false;
     els.inspBody.hidden = true;
+    if (els.inspClose) els.inspClose.hidden = true;
     paintSpark(null);
     if (els.workspace) els.workspace.classList.remove("has-pick");
+  }
+
+  function dismissInspector() {
+    pack.setFocus(null);
+    if (heat && heat.setFocus) heat.setFocus(null);
+    if (corr && corr.setFocus) corr.setFocus(null);
+    hoverLine = "";
+    clearInspector();
+    showStatus();
   }
 
   let sparkGen = 0;
@@ -491,6 +582,7 @@
     }
     els.inspEmpty.hidden = true;
     els.inspBody.hidden = false;
+    if (els.inspClose) els.inspClose.hidden = false;
     if (els.workspace) els.workspace.classList.add("has-pick");
     els.inspTitle.textContent = info.title || "";
     els.inspSub.textContent = info.sub || "";
@@ -528,7 +620,11 @@
       (!info.sparkline || info.sparkline.length < 8 || info.sparkline._approx);
     if (needsReal) {
       const gen = ++sparkGen;
-      Coins.fetchPoolSpark(pair).then(function (pts) {
+      Coins.fetchPoolSpark(pair, {
+        token: info._token || "",
+        priceUsd: info._priceUsd || 0,
+        allowToken: mode === "pumptires" || mode === "coins",
+      }).then(function (pts) {
         if (!pts || gen !== sparkGen) return;
         paintSpark(pts);
       });
@@ -627,20 +723,84 @@
     }
   }
 
-  function loadCorrHidden() {
+  function loadCorrHiddenBag() {
     try {
-      const raw = sessionStorage.getItem(CORR_HIDE_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(arr) ? arr.map(String) : []);
+      const raw = localStorage.getItem(CORR_HIDE_KEY);
+      const bag = raw ? JSON.parse(raw) : {};
+      return bag && typeof bag === "object" ? bag : {};
     } catch (_) {
-      return new Set();
+      return {};
     }
+  }
+
+  function loadCorrHiddenFor(m) {
+    const bag = loadCorrHiddenBag();
+    let arr = bag[m];
+    // One-time migrate: old tab-only hide list → current mode
+    if (!arr) {
+      try {
+        const legacy = sessionStorage.getItem(CORR_HIDE_LEGACY);
+        if (legacy) {
+          const old = JSON.parse(legacy);
+          if (Array.isArray(old) && old.length) {
+            arr = old;
+            bag[m] = old.map(String);
+            localStorage.setItem(CORR_HIDE_KEY, JSON.stringify(bag));
+            sessionStorage.removeItem(CORR_HIDE_LEGACY);
+          }
+        }
+      } catch (_) {}
+    }
+    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+  }
+
+  function reloadCorrHidden() {
+    corrHidden = loadCorrHiddenFor(mode);
+    syncBoardRestore();
   }
 
   function saveCorrHidden() {
     try {
-      sessionStorage.setItem(CORR_HIDE_KEY, JSON.stringify(Array.from(corrHidden)));
+      const bag = loadCorrHiddenBag();
+      bag[mode] = Array.from(corrHidden);
+      localStorage.setItem(CORR_HIDE_KEY, JSON.stringify(bag));
     } catch (_) {}
+  }
+
+  reloadCorrHidden();
+
+  function defaultCorrFilterFor(m) {
+    if (m === "pumptires") return "premiere";
+    if (m === "coins") return "cores";
+    return null;
+  }
+
+  function loadCorrFilterPref(m) {
+    try {
+      const bag = JSON.parse(localStorage.getItem(CORR_FILTER_KEY) || "{}");
+      if (bag && bag[m]) return String(bag[m]);
+    } catch (_) {}
+    return defaultCorrFilterFor(m);
+  }
+
+  function saveCorrFilterPref() {
+    if (layout !== "correlation" || !els.filter) return;
+    try {
+      const bag = JSON.parse(localStorage.getItem(CORR_FILTER_KEY) || "{}");
+      bag[mode] = els.filter.value;
+      localStorage.setItem(CORR_FILTER_KEY, JSON.stringify(bag));
+    } catch (_) {}
+  }
+
+  /** Corr should open on the tight set (Premiere / Cores), not the whole junk drawer. */
+  function applyCorrFilterPref() {
+    if (layout !== "correlation" || !els.filter) return;
+    const want = loadCorrFilterPref(mode);
+    if (!want) return;
+    const ok = Array.prototype.some.call(els.filter.options || [], function (o) {
+      return o.value === want;
+    });
+    if (ok && els.filter.value !== want) els.filter.value = want;
   }
 
   function slimCorrRow(r) {
@@ -719,10 +879,8 @@
     const hit = bag && bag[m];
     if (!hit || !hit.at || Date.now() - hit.at > CORR_PACK_TTL) return null;
     if (!(hit.ranked && hit.ranked.length >= 4 && hit.seriesById)) return null;
-    // Prefer exact filter/size key; otherwise still restore so Corr isn't blank
-    if (buildKey && hit.buildKey && hit.buildKey !== buildKey) {
-      /* keep — better than waiting */
-    }
+    // Exact filter/size/search only — wrong cohort is worse than a short blank.
+    if (buildKey && hit.buildKey !== buildKey) return null;
     const ranked = scrubQuietRows(hit.ranked);
     if (ranked.length < 4) return null;
     const series = Object.create(null);
@@ -772,10 +930,14 @@
     });
   }
 
-  function visibleCorrRows(ranked) {
-    return scrubQuietRows(ranked).filter(function (r) {
-      return !corrHidden.has(String(r.id));
+  function visibleBoardRows(rows) {
+    return scrubQuietRows(rows).filter(function (r) {
+      return r && r.id && !corrHidden.has(String(r.id));
     });
+  }
+
+  function visibleCorrRows(ranked) {
+    return visibleBoardRows(ranked);
   }
 
   function paintCorrPicks(shown) {
@@ -787,23 +949,32 @@
       els.corrScope.hidden = !list.length;
       els.corrScope.textContent = modeLabel(mode) + " · " + list.length;
     }
-    if (els.corrRestore) els.corrRestore.hidden = !hasHide;
-    els.corrPicks.innerHTML = list
-      .map(function (r) {
-        const label = F.esc(r.symbol || r.name || r.id);
-        return (
-          '<span class="corr-chip" role="listitem" title="' +
-          label +
-          '"><span>' +
-          label +
-          '</span><button type="button" data-corr-drop="' +
-          F.esc(r.id) +
-          '" aria-label="Remove ' +
-          label +
-          '">×</button></span>'
-        );
-      })
-      .join("");
+    if (els.corrRestore) {
+      els.corrRestore.hidden = !hasHide;
+      els.corrRestore.textContent = hasHide
+        ? "Restore " + corrHidden.size + " dropped"
+        : "Restore all";
+    }
+    const hint =
+      '<p class="corr-picks-hint">× drops a coin (saved). Filter → Premiere keeps the launch set.</p>';
+    els.corrPicks.innerHTML =
+      hint +
+      list
+        .map(function (r) {
+          const label = F.esc(r.symbol || r.name || r.id);
+          return (
+            '<span class="corr-chip" role="listitem" title="' +
+            label +
+            '"><span>' +
+            label +
+            '</span><button type="button" data-corr-drop="' +
+            F.esc(r.id) +
+            '" aria-label="Remove ' +
+            label +
+            '">×</button></span>'
+          );
+        })
+        .join("");
   }
 
   function corrLookbackLabel(w) {
@@ -875,13 +1046,16 @@
 
   async function refillCorrSeriesIfThin(pack, lookback, gen) {
     if (!pack || !pack.ranked || !Coins.fetchPoolSpark) return pack;
+    if (corrRefillBusy) {
+      corrRefillQueued = { pack: pack, lookback: lookback, gen: gen };
+      return pack;
+    }
     const want = barsWantedForLookback(lookback);
     const ranked = pack.ranked.slice();
     const thin = ranked.filter(function (r) {
       return !((pack.seriesById[r.id] || []).length >= want);
     });
     if (!thin.length) return pack;
-    if (corrRefillBusy) return pack;
     corrRefillBusy = true;
     paintCorrLookbackBadge("fetching longer charts…");
     try {
@@ -895,6 +1069,7 @@
               token: row.address,
               priceUsd: row.priceUsd,
               altPairs: row.altPairs || [],
+              allowToken: pack.mode === "pumptires" || pack.mode === "coins",
             });
             if (pts && pts.length >= 12) {
               pack.seriesById[row.id] = pts;
@@ -910,6 +1085,11 @@
       saveCorrPack(pack);
     } finally {
       corrRefillBusy = false;
+      const q = corrRefillQueued;
+      corrRefillQueued = null;
+      if (q && (q.gen == null || q.gen === corrGen)) {
+        refillCorrSeriesIfThin(q.pack, q.lookback, q.gen);
+      }
     }
     return pack;
   }
@@ -1064,7 +1244,8 @@
     });
     const cap = corrCapForMode(m);
     // Paint as soon as a tiny matrix exists, then grow it
-    const firstPaint = m === "global" ? Math.min(12, cap) : 4;
+    // First paint: Global denser; Pulse/Pump show more than 4 so the board doesn't look broken mid-load.
+    const firstPaint = m === "global" ? Math.min(12, cap) : Math.min(10, cap);
     const stepPaint = 2;
     // Prefer ready sparklines + pairs, then size — Pump needs the full board, not a thin slice
     const withPath = [];
@@ -1163,8 +1344,9 @@
               token: row.address,
               priceUsd: row.priceUsd,
               altPairs: row.altPairs || [],
-              // Token OHLCV serializes the desk and starves Pump Corr — pool/disk only here
-              allowToken: false,
+              // Pulse / Pump pairs often fail pool OHLCV vs USD ref — token path fills the matrix.
+              // Global uses CoinGecko sparks (no pair) — token fetch does not apply.
+              allowToken: m === "pumptires" || m === "coins",
             });
             if (pts && pts.length >= 12) {
               seriesById[row.id] = pts;
@@ -1196,8 +1378,9 @@
       rows = rows.filter(function (r) {
         return adapter.searchMatch(r, q);
       });
-
     matchedCount = rows.length;
+    rows = visibleBoardRows(rows);
+    syncBoardRestore();
     paintBreadth(rows, windowKey);
     paintLegend();
 
@@ -1259,16 +1442,17 @@
         }
       });
       const saved = loadSavedCorrPack(wantMode, buildKey);
+      // Never seed from an in-memory pack built under a different filter/size/search.
       const seedPack =
         corrPack &&
         corrPack.mode === wantMode &&
+        corrPack.buildKey === buildKey &&
         corrPack.ranked &&
         corrPack.ranked.length
           ? corrPack
           : saved;
       let paintedFromCache = false;
       if (seedPack && seedPack.ranked && seedPack.ranked.length) {
-        seedPack.buildKey = buildKey;
         corrPack = seedPack;
         renderCorrFromPack(gen);
         paintedFromCache = true;
@@ -1470,14 +1654,18 @@
     if (els.windowLabel) {
       els.windowLabel.textContent = layout === "correlation" ? "Lookback" : "Window";
     }
+    if (els.corrSettingsSlot) {
+      els.corrSettingsSlot.hidden = layout !== "correlation";
+    }
     if (layout === "correlation") {
       setCorrLookback(corrLookback || "d7");
       if (els.corrHover) {
         els.corrHover.hidden = false;
         paintCorrHover(null);
       }
-    } else if (els.corrHover) {
-      els.corrHover.hidden = true;
+    } else {
+      setCorrSettingsOpen(false);
+      if (els.corrHover) els.corrHover.hidden = true;
     }
     if (layout !== "correlation" && bundle) {
       const opts = windowOptionsForFace();
@@ -1518,6 +1706,7 @@
       syncModeTabs();
       if (next === "correlation") {
         setCorrLookback(corrLookback || "d7");
+        applyCorrFilterPref();
       } else {
         if (els.corrLookback) els.corrLookback.hidden = true;
         rebuildWindowSeg(windowOptionsForFace(), defaultWindowForFace());
@@ -1550,6 +1739,7 @@
     const switching = next !== mode;
     const gen = ++loadGen;
     mode = next;
+    reloadCorrHidden();
     // Creators + heat/corr is nonsense — snap back to bubbles
     if (!layoutOkForMode(mode, layout)) {
       layout = "bubbles";
@@ -1560,6 +1750,7 @@
     writeHash(mode, layout);
     syncModeTabs();
     syncLayoutTabs();
+    if (layout === "correlation") applyCorrFilterPref();
     // Keep Corr on 1d/1w/1m even after data refresh
     if (bundle) {
       const opts = windowOptionsForFace();
@@ -1648,10 +1839,12 @@
     const ms = MODE_TTL[mode] || 60000;
     refreshTimer = setInterval(function () {
       const want = mode;
+      const gen = loadGen;
       adapterFor(want)
         .load()
         .then(function (b) {
           if (!b || b.mode !== want || mode !== want) return;
+          if (gen !== loadGen) return;
           modeCache[want] = b;
           bundle = b;
           apply();
@@ -1666,7 +1859,12 @@
     btn.addEventListener("click", function () {
       try {
         const next = btn.getAttribute("data-mode");
-        if (next && next !== mode) loadMode(next);
+        if (!next || next === mode) return;
+        if (modeBusy) {
+          setStatus("Still loading " + modeLabel(mode) + "…");
+          return;
+        }
+        loadMode(next);
       } catch (err) {
         console.error(err);
         setStatus("Mode switch failed — try again");
@@ -1686,6 +1884,26 @@
     });
   });
 
+  if (els.corrSettingsBtn) {
+    els.corrSettingsBtn.addEventListener("click", function () {
+      const open = els.corrSettings && els.corrSettings.hidden;
+      setCorrSettingsOpen(open);
+    });
+  }
+  if (els.corrSettingsClose) {
+    els.corrSettingsClose.addEventListener("click", function () {
+      setCorrSettingsOpen(false);
+    });
+  }
+  document.addEventListener("click", function (e) {
+    if (!els.corrSettings || els.corrSettings.hidden) return;
+    if (layout !== "correlation") return;
+    const t = e.target;
+    if (els.corrSettings.contains(t)) return;
+    if (els.corrSettingsBtn && els.corrSettingsBtn.contains(t)) return;
+    setCorrSettingsOpen(false);
+  });
+
   if (els.corrSort) {
     els.corrSort.addEventListener("change", function () {
       if (layout !== "correlation" || !corrPack) return;
@@ -1700,24 +1918,38 @@
       if (!btn) return;
       const id = btn.getAttribute("data-corr-drop");
       if (!id) return;
-      corrHidden.add(String(id));
-      saveCorrHidden();
-      const gen = ++corrGen;
-      renderCorrFromPack(gen);
+      hideBoardId(id);
     });
   }
 
+  function restoreBoardHidden() {
+    corrHidden.clear();
+    saveCorrHidden();
+    syncBoardRestore();
+    apply();
+  }
+
   if (els.corrRestore) {
-    els.corrRestore.addEventListener("click", function () {
-      corrHidden.clear();
-      saveCorrHidden();
-      const gen = ++corrGen;
-      renderCorrFromPack(gen);
+    els.corrRestore.addEventListener("click", restoreBoardHidden);
+  }
+  if (els.boardRestore) {
+    els.boardRestore.addEventListener("click", restoreBoardHidden);
+  }
+  if (els.inspHide) {
+    els.inspHide.addEventListener("click", function () {
+      const surf = activeSurface();
+      const id = surf && surf.focusId;
+      if (!id) return;
+      hideBoardId(id);
+      setStatus("Removed — use Restore in the top bar to bring it back");
     });
   }
 
   ["size", "color", "window", "filter"].forEach(function (key) {
-    els[key].addEventListener("change", apply);
+    els[key].addEventListener("change", function () {
+      if (key === "filter") saveCorrFilterPref();
+      apply();
+    });
   });
 
   if (els.windowSeg) {
@@ -1768,7 +2000,7 @@
   window.addEventListener("hashchange", function () {
     const parsed = parseHash();
     if (parsed.mode !== mode) loadMode(parsed.mode);
-    if (parsed.layout !== layout) setLayout(parsed.layout);
+    if (parsed.layout !== layout) setLayout(parsed.layout, { force: true });
   });
 
   els.popToggle.addEventListener("click", function () {
@@ -1780,7 +2012,39 @@
     }
   });
 
+  if (els.inspClose) {
+    els.inspClose.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissInspector();
+    });
+  }
+
+  // Mobile sheet: tap empty map (not a bubble) to put the panel away.
+  if (els.stage) {
+    els.stage.addEventListener(
+      "pointerdown",
+      function (e) {
+        if (!inspectorOverlaysMap()) return;
+        if (!els.workspace || !els.workspace.classList.contains("has-pick")) return;
+        if (e.target.closest && e.target.closest("g.node")) return;
+        dismissInspector();
+      },
+      true
+    );
+  }
+
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (els.corrSettings && !els.corrSettings.hidden) {
+        setCorrSettingsOpen(false);
+        return;
+      }
+      if (els.workspace && els.workspace.classList.contains("has-pick")) {
+        dismissInspector();
+        return;
+      }
+    }
     if (e.key === "/" && document.activeElement !== els.q) {
       e.preventDefault();
       els.q.focus();

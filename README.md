@@ -2,7 +2,7 @@
 
 One reusable **pack kit** for PulseChain coins, global markets, Pump.tires graduates, and HEX / Pulse creators.
 
-Not financial advice. **Not pushed live until the face is finished.**
+Not financial advice. Live face: https://ihelpmaybe.github.io/bubbles/
 
 ## Architecture
 
@@ -54,8 +54,16 @@ See [`kit/EMBED.md`](kit/EMBED.md). Load `kit/pack.js` + `kit/pack-paint.js` + t
 
 ## Pi data store
 
-Market snapshots live on the Pi USB: `/mnt/pi-data/bubbles/snapshots/`.
-Fish with `raspberry-pi/bubbles-data/fetch-snapshots.mjs` (5-min timer on the Pi).
+Heavy chart work (Corr monthly hour bars across ~60 pairs) is fished on the Pi USB, not on every click.
+
+| Snapshot | Job |
+|----------|-----|
+| `data/snapshots/pulse-raw.json` | Dex boosts |
+| `data/snapshots/pulse-tokens.json` | Seed tokens in Dex batches of 30 |
+| `data/snapshots/ohlcv-pack.json` | Slim hour closes for Corr |
+| `data/snapshots/global-latest.json` | CoinGecko markets (sparklines stripped) |
+
+Fish: `raspberry-pi/bubbles-data/fetch-snapshots.mjs` (5-min light timer; OHLCV self-gates ~45m).
 
 Deliver into this repo for Pages:
 
@@ -63,6 +71,6 @@ Deliver into this repo for Pages:
 powershell -NoProfile -ExecutionPolicy Bypass -File raspberry-pi/bubbles-data/deliver-to-bubbles.ps1
 ```
 
-Writes slim JSON under `data/snapshots/` (sparklines stripped so the pack stays under 1MB). The face prefers those files; live DexScreener / CoinGecko is failover. The Pi is not a public API.
+The face prefers those files (and seeds local `.cache/ohlcv` for desk). Live Dex / Gecko is failover only. The Pi is not a public API.
 
-Local desk still uses `node _serve.js` + `.cache/ohlcv` while building.
+Local desk: `node _serve.js`.

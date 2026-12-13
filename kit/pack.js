@@ -31,6 +31,7 @@
     this.onHover = opts.onHover || function () {};
     this.onOpen = opts.onOpen || function () {};
     this.onStatus = opts.onStatus || function () {};
+    this.onPop = opts.onPop || function () {};
     // Optional hex badge resolver (creators adapter); paint stays pack-owned
     this.badgeText = opts.badgeText || null;
     // false = click opens chart; true = click pops bubble
@@ -390,13 +391,14 @@
           self.onHover(null);
           return;
         }
+        // Tap pins inspector; tap again clears. Chart opens from the panel link.
+        if (self.focusId === d.id) {
+          self.setFocus(null);
+          self.onHover(null);
+          return;
+        }
         self.setFocus(d.id);
-        // Coarse pointers (phones): select + inspector only. Fine: open chart.
-        const coarse =
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(pointer: coarse)").matches;
-        if (coarse) self.onHover(d);
-        else self.onOpen(d);
+        self.onHover(d);
       });
   };
 
@@ -440,6 +442,9 @@
     }
     this.draw(next);
     this.onStatus(next.length ? next.length + " left" : "Empty — hit refresh");
+    try {
+      this.onPop(id);
+    } catch (_) {}
   };
 
   PackSurface.prototype.updateOverlapDepth = function () {
