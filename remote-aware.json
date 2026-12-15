@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "bubbles",
+  "name": "Bubbles",
+  "visit_slug": "bubbles",
+  "public": true,
+  "repo": "https://github.com/ihelpmaybe/bubbles",
+  "faces": [
+    { "role": "hub", "url": "https://ihelpmaybe.github.io/bubbles/" }
+  ],
+  "health_url": null,
+  "dependabot": true,
+  "package_dirs": ["/"],
+  "footer": true,
+  "analytics": true,
+  "sealed": false,
+  "signs": false,
+  "custody": false,
+  "build": "npm run build",
+  "notes": "Read-only pack map on GitHub Pages. Market data via DexScreener HTTPS. Not financial advice."
+}
